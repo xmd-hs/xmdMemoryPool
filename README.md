@@ -4,6 +4,8 @@
 
 C++14 内存池。日常用 **v3**：线程本地缓存 → 按 size class 分片的中央缓存（含 lock-free Transfer）→ 页缓存，用来摊掉系统分配器调用和多线程锁竞争。
 
+默认及最低要求保持 C++14；可用 `-DCMAKE_CXX_STANDARD=20` 选择 C++20 编译。
+
 小对象覆盖 **8B–512KiB**。池里拿到的指针必须用本项目接口释放，不能和 `free` / `delete` 混用。非法输入返回 `nullptr`；`Allocator<T>` 把失败转成 `std::bad_alloc`。
 
 ## 对外 API
@@ -24,7 +26,7 @@ public:
     static void* allocateAligned(std::size_t size, std::size_t alignment);
     static void  deallocate(void* ptr);                  // unsized
     static void  deallocate(void* ptr, std::size_t size); // sized，更快
-    static void  trim();                                 // 只收当前线程多余缓存
+    static void  trim();                                 // 当前线程小对象收缩至预热批量
     static void  setPageCacheLimit(std::size_t bytes);   // 全局空闲页预算
     static std::size_t pageCacheLimit();
     static void  setLargeCacheLimit(std::size_t bytes);  // 每线程大对象预算
@@ -53,7 +55,7 @@ void deleteElement(T* p);
 | `allocateAligned(size, alignment)` | `alignment` 必须是 2 的幂且非 0，否则 `nullptr`；`alignment <= 8` 时等同 `allocate` |
 | `deallocate(ptr)` | `ptr == nullptr` 为空操作；页尾 PageTag（≤256B）或基数页表恢复 size class |
 | `deallocate(ptr, size)` | 小对象按 size 归档；大对象仍需查找 Span 元数据 |
-| `trim()` | 轻量整理当前线程超水位的小对象；保留大对象热缓存 |
+| `trim()` | 当前线程每个小对象档收缩至不超过一个预热批量；保留大对象热缓存 |
 | `releaseUnused()` | 交出当前线程缓存、排空 Transfer，并回收可释放的完整空闲页段 |
 | `stats()` | `reservedBytes` / `cachedPageBytes` 始终有效；其余计数需打开 `XMD_MEMORY_POOL_ENABLE_STATS` |
 
@@ -121,8 +123,6 @@ void demo() {
 
 ```text
 xmdMemoryPool/
-|-- v1/     教学版：固定槽 + 带 tag 的无锁自由链表
-|-- v2/     三层缓存早期实现
 |-- v3/     推荐版本
 |   |-- include/xmd/     对外头文件
 |   |-- src/              ThreadCache / CentralCache / PageCache
@@ -132,13 +132,7 @@ xmdMemoryPool/
 `-- README.md
 ```
 
-日常只用 v3。v1 / v2 留作对照。
-
-| 版本 | 模型 | 小对象上限 |
-|---|---|---|
-| v1 | 每档一个固定槽池 | 512B |
-| v2 | 三层缓存初版 | 256KiB |
-| v3 | 三层 + 8 分片 + Transfer + 页标签 | 512KiB |
+日常使用 v3；仓库只保留当前维护版本。
 
 ## 架构
 
@@ -148,7 +142,7 @@ flowchart TB
     B --> C{大小与对齐}
     C -->|小于 512KiB| D[ThreadCache<br/>线程本地空闲链表]
     D -->|批量补给 / 溢出 / 线程退出| E[CentralCache]
-    E --> E1[size class x 16 分片]
+    E --> E1[size class × 16–256 个自适应分片]
     E --> E2[lock-free Transfer]
     E1 --> F[Span]
     F --> G[PageCache]
@@ -158,7 +152,7 @@ flowchart TB
     G --> J[三级 lock-free 基数页表]
 ```
 
-同线程小对象只在 ThreadCache 链表上 pop/push。跨线程释放进入执行释放线程的 ThreadCache，超水位或线程退出后通过 Transfer 供其他线程复用。中央层处理批量补给、Transfer 和分片 steal。页层向系统申请/归还页，默认空闲页预算 32MiB。
+同线程小对象只在 ThreadCache 链表上 pop/push。中央层分片数随活跃 worker 增长，线程退出后复用其分片槽；已有 Span 保持原归属。跨线程释放进入执行释放线程的 ThreadCache，超水位或线程退出后通过 Transfer 供其他线程复用。中央层处理批量补给和分片 steal。页层向系统申请/归还页，默认空闲页预算 32MiB。
 
 ```mermaid
 flowchart TD
@@ -189,7 +183,28 @@ unsized free（只给指针）是相对 glibc 的关键路径：`blockSize <= 25
 
 MemoryPool::setPageCacheLimit 设置进程级空闲页预算，默认 32MiB；MemoryPool::setLargeCacheLimit 设置每线程大对象缓存预算，默认 8MiB。两个预算都接受 0，表示不保留对应缓存。降低页预算会立即释放完整空闲的系统申请段；部分空闲段仍有占用，不能归还，因此页预算是可回收部分的软上限。降低大对象预算立即约束调用线程，其他线程在下次使用该缓存时收缩。
 
-MemoryPool::releaseUnused 交出调用线程的全部空闲块和大对象缓存、排空当时可见的 Transfer 块，再归还 PageCache 中完整空闲的系统申请段。其他线程的 TLS 缓存与活动分配不会被强制回收；并发调用按尽力而为处理。原有 trim 仍只收缩调用线程的超水位缓存。C API 提供 xmd_set_page_cache_limit、xmd_set_large_cache_limit、xmd_release_unused 及两个预算查询函数。
+MemoryPool::releaseUnused 交出调用线程的全部空闲块和大对象缓存、排空当时可见的 Transfer 块，再归还 PageCache 中完整空闲的系统申请段。其他线程的 TLS 缓存与活动分配不会被强制回收；并发调用按尽力而为处理。trim 将调用线程各小对象档收缩至预热批量，并保留大对象热缓存。C API 提供 xmd_set_page_cache_limit、xmd_set_large_cache_limit、xmd_release_unused 及两个预算查询函数。
+
+进程空闲回收应在各 worker 自身的安全点调用 `releaseUnused()`，等 worker 完成后可再调用一次以排空共享空闲页。仅在监控线程调用不能清空其他线程的缓存。页预算只约束共享空闲页，大对象预算是每线程预算，两者都不是整个进程的 RSS 上限。活动内存、各尺寸档的空闲块和页表元数据也会占用空间；回收后下一波分配可能增加缺页。
+
+### 网络 worker 的大对象缓存策略
+
+当前源码支持在首次使用内存池之前配置进程级大对象缓存总预算和后台空闲回收：
+
+```cpp
+if (!xmd_memoryPool::MemoryPool::configureLargeCache(64 * 1024 * 1024, 1000)) {
+    // 配置过晚、参数不合法或无法启动回收线程。
+}
+xmd_memoryPool::MemoryPool::setPageCacheLimit(16 * 1024 * 1024);
+```
+
+第一个参数约束所有线程的大对象空闲缓存，另受每线程 `setLargeCacheLimit` 限制；`SIZE_MAX` 表示不限总额。额度以批量租用方式分配，租用额度可能高于实际缓存字节数。第二个参数是空闲毫秒数，`0` 关闭后台回收，非零须在 10 毫秒至 24 小时之间。启动配置只能成功一次，第一次创建线程缓存也会冻结配置；返回失败时不会启用所请求的策略。默认保持无后台线程、无进程级大对象总限额。
+
+启用后，大对象路径使用每线程互斥保护，后台以 try-lock 跳过忙碌缓存，回收空闲的大对象及共享完整空闲页。小对象分配/释放不经过该互斥锁；小对象 TLS 仍需要 worker 自行 `trim()` / `releaseUnused()`。自动策略不是进程 RSS 硬上限，也不回收活动分配。回收有调度粒度和下一波缺页成本，应按业务 P99 调整空闲时间。
+
+重复的大对象工作集还受共享页缓存预算影响。若活跃突发集是 64 MiB，32 MiB 默认页预算会在超过预算后重新申请系统映射；只有业务实测证明复用收益高于 RSS 成本时，才将页预算提高到工作集大小。空闲自动回收可以释放这部分驻留，但下一波会产生缺页和延迟峰值。
+
+配置了有限总预算或后台回收时，仅执行大对象释放、没有进行大对象分配的 consumer 会将跨线程大对象归还共享页缓存，避免将 producer 的缓冲区滞留在无法复用的本地缓存中。分配和释放兼有的 worker 保留本地复用。未配置策略时保持原有 consumer 缓存行为；启用策略的 RSS、吞吐和 P99 取舍应单独做 A/B。
 
 ## 构建
 
@@ -245,6 +260,7 @@ Linux：`bash v3/run_linux_quick.sh [build_dir]`，或 `docker build -f v3/Docke
 `workload_bench [pool|malloc] [threads] [ops_per_thread]` 在独立进程运行混合尺寸、不同生命周期和有界跨线程释放队列，报告吞吐、采样 P50/P99、请求存活峰值、Linux RSS 及显式回收前后的预留量。比较两个后端时应使用相同参数，多次运行；RSS 与请求存活峰值不能直接相减作为碎片率。
 
 ## 性能数据
+
 
 以下表格为 **2026-09-07 历史套件输出**（提交 `2855c59`，未四舍五入），单位毫秒，越小越好。统计和 Debug Guards 关闭。换机器或负载后请自行跑当前版本的 `perf_test`。
 

@@ -57,4 +57,9 @@ void xmd_release_unused(void)
     xmd_memoryPool::MemoryPool::releaseUnused();
 }
 
+int xmd_configure_large_cache(size_t bytes, uint64_t idle)
+{
+    return xmd_memoryPool::MemoryPool::configureLargeCache(bytes, idle) ? 1 : 0;
+}
+
 }

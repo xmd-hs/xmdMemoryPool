@@ -1,7 +1,12 @@
 cmake_minimum_required(VERSION 3.14)
 project(xmdMemoryPool VERSION 2.0.0 LANGUAGES C CXX)
 
-set(CMAKE_CXX_STANDARD 14)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 14)
+endif()
+if(CMAKE_CXX_STANDARD STREQUAL "98" OR CMAKE_CXX_STANDARD LESS 14)
+    message(FATAL_ERROR "xmdMemoryPool requires C++14 or newer")
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
@@ -61,6 +66,7 @@ if(NOT MSVC)
 endif()
 
 set(XMD_SRC
+    src/LargeCache.cpp
     src/MemoryPool.cpp
     src/xmd_c_api.cpp
     src/ThreadCache.cpp

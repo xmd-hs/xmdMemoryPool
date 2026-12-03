@@ -16,7 +16,7 @@ namespace xmd_memoryPool
 
 namespace
 {
-// 全局统计计数器（kStatsEnabled=0 时这些原子操作会被 if constexpr 优化掉）
+// Compile-time statistics switches remove disabled atomic operations.
 std::atomic<std::uint64_t> g_allocCount{0};           // 总分配次数
 std::atomic<std::uint64_t> g_freeCount{0};            // 总释放次数
 std::atomic<std::uint64_t> g_smallAllocCount{0};      // 小对象分配
@@ -106,6 +106,11 @@ void* MemoryPool::allocate(std::size_t size)
     return ptr;
 }
 
+bool MemoryPool::configureLargeCache(std::size_t bytes, std::uint64_t idle)
+{
+    return ThreadCache::configureLargeCache(bytes, idle);
+}
+
 void* MemoryPool::allocateAligned(std::size_t size, std::size_t alignment)
 {
     ThreadCache* cache = ThreadCache::getInstance();
@@ -167,8 +172,9 @@ void MemoryPool::releaseUnused()
 MemoryPoolStats MemoryPool::stats()
 {
     MemoryPoolStats out;
-    out.reservedBytes = PageCache::getInstance().reservedBytes();      // 系统预留字节
-    out.cachedPageBytes = PageCache::getInstance().cachedPageBytes();  // 缓存空闲页字节
+    const auto memory = PageCache::getInstance().memoryUsage();
+    out.reservedBytes = memory.first;
+    out.cachedPageBytes = memory.second;
     if (!kStatsEnabled)  // 统计关闭只返回内存信息
         return out;
     out.allocCount = g_allocCount.load(std::memory_order_relaxed);

@@ -135,9 +135,6 @@ constexpr SizeClassTable makeSizeClassTable()
 constexpr SizeClassTable kSizeClassTable = makeSizeClassTable();  // 编译期算好
 constexpr size_t FREE_LIST_SIZE = kSizeClassTable.count;          // 实际档位数
 
-// 预留的块头大小（目前未使用 per-block header，slotSize == getSize）
-constexpr size_t kBlockHeaderSize = 8;
-
 // 编译期生成小对象查表：bytes 0~256 直接得到档位下标
 struct SmallIndexMap
 {
@@ -162,6 +159,7 @@ constexpr SmallIndexMap makeSmallIndexMap()
 }
 
 constexpr SmallIndexMap kSmallIndexMap = makeSmallIndexMap();
+static_assert(kSmallIndexMap[0] == 0, "zero-byte requests must use the first size class");
 
 // v3 新增：大对象也用查表。0~512KB 所有 8 字节对齐的大小都能 O(1) 查档位
 constexpr size_t kIndexMapEntries = MAX_BYTES / ALIGNMENT + 1;  // 512KB/8 + 1 = 65537
@@ -207,13 +205,6 @@ public:
     }
 
     // 物理槽大小 = 可用大小（v3 无 per-block header）
-    static constexpr size_t slotSize(size_t index)
-    {
-        return getSize(index);
-    }
-
-    static constexpr bool usesHeader(size_t) { return false; }  // 不使用块头
-
     static size_t roundUp(size_t bytes)  // 向上取整到最近档位
     {
         if (bytes > MAX_BYTES)
