@@ -2,7 +2,7 @@
 
 # xmdMemoryPool
 
-C++14 内存池。日常用 **v3**：线程本地缓存 → 按 size class 分片的中央缓存（含 lock-free Transfer）→ 页缓存，用来摊掉系统分配器调用和多线程锁竞争。
+C++14 内存池。仓库只维护当前实现：线程本地缓存 → 自适应分片的中央缓存（含 lock-free Transfer）→ 页缓存，用来摊掉系统分配器调用和多线程锁竞争。
 
 默认及最低要求保持 C++14；可用 `-DCMAKE_CXX_STANDARD=20` 选择 C++20 编译。
 
@@ -10,7 +10,7 @@ C++14 内存池。日常用 **v3**：线程本地缓存 → 按 size class 分�
 
 ## 对外 API
 
-头文件在 `v3/include/xmd/`。`2.0.0` 统一使用 xmd 品牌：C++ 命名空间为 `xmd_memoryPool`，C 接口为 `xmd_*`，构建选项前缀为 `XMD_`；与 1.x 二进制及头文件不兼容，调用方须重新编译。
+头文件在 `memory_pool/include/xmd/`。`2.0.0` 统一使用 xmd 品牌：C++ 命名空间为 `xmd_memoryPool`，C 接口为 `xmd_*`，构建选项前缀为 `XMD_`。
 
 ### C++：`MemoryPool.h`
 
@@ -123,7 +123,7 @@ void demo() {
 
 ```text
 xmdMemoryPool/
-|-- v3/     推荐版本
+|-- memory_pool/     推荐版本
 |   |-- include/xmd/     对外头文件
 |   |-- src/              ThreadCache / CentralCache / PageCache
 |   |-- tests/            unit_test、perf_test
@@ -132,7 +132,7 @@ xmdMemoryPool/
 `-- README.md
 ```
 
-日常使用 v3；仓库只保留当前维护版本。
+中央缓存从 16 个分片起步，按活跃 worker 扩展至最多 256 个；线程退出后复用分片槽。
 
 ## 架构
 
@@ -211,17 +211,17 @@ xmd_memoryPool::MemoryPool::setPageCacheLimit(16 * 1024 * 1024);
 CMake 3.14+、C++14。未开 sanitizer 时 Release 会尝试打开 LTO/LTCG。
 
 ```bash
-cmake -S v3 -B v3/build-release -DCMAKE_BUILD_TYPE=Release \
+cmake -S memory_pool -B memory_pool/build-release -DCMAKE_BUILD_TYPE=Release \
   -DXMD_MEMORY_POOL_BUILD_TESTS=ON -DXMD_MEMORY_POOL_BUILD_EXAMPLES=ON
-cmake --build v3/build-release --config Release --parallel
+cmake --build memory_pool/build-release --config Release --parallel
 ```
 
 ### 二进制交付
 
-建议用共享库制作独立安装包。以下命令生成 Windows 的 ZIP 或 Linux 的 TGZ，归档只包含公开头文件、库文件及 CMake 包配置，不包含 `v3/src`、测试或示例源码：
+建议用共享库制作独立安装包。以下命令生成 Windows 的 ZIP 或 Linux 的 TGZ，归档只包含公开头文件、库文件及 CMake 包配置，不包含 `memory_pool/src`、测试或示例源码：
 
 ```bash
-cmake -S v3 -B build-binary -DCMAKE_BUILD_TYPE=Release -DXMD_MEMORY_POOL_BUILD_SHARED=ON -DXMD_MEMORY_POOL_BUILD_TESTS=OFF -DXMD_MEMORY_POOL_BUILD_EXAMPLES=OFF
+cmake -S memory_pool -B build-binary -DCMAKE_BUILD_TYPE=Release -DXMD_MEMORY_POOL_BUILD_SHARED=ON -DXMD_MEMORY_POOL_BUILD_TESTS=OFF -DXMD_MEMORY_POOL_BUILD_EXAMPLES=OFF
 cmake --build build-binary --config Release --parallel
 cpack --config build-binary/CPackConfig.cmake -C Release -B dist
 ```
@@ -245,11 +245,11 @@ target_link_libraries(your_target PRIVATE xmdMemoryPool::memory_pool)
 | `XMD_MEMORY_POOL_ENABLE_ASAN` / `UBSAN` / `TSAN` | OFF | TSan 不能和 ASan/UBSan 一起 |
 
 ```bash
-cmake --build v3/build-release --config Release --target run_unit_tests
-cmake --build v3/build-release --config Release --target perf
+cmake --build memory_pool/build-release --config Release --target run_unit_tests
+cmake --build memory_pool/build-release --config Release --target perf
 ```
 
-Linux：`bash v3/run_linux_quick.sh [build_dir]`，或 `docker build -f v3/Dockerfile.linux_perf -t xmd-mp v3`。WSL 下可将 `build_dir` 指向 Linux 文件系统以避免跨文件系统构建开销。
+Linux：`bash memory_pool/run_linux_quick.sh [build_dir]`，或 `docker build -f memory_pool/Dockerfile.linux_perf -t xmd-mp memory_pool`。WSL 下可将 `build_dir` 指向 Linux 文件系统以避免跨文件系统构建开销。
 
 ## 测试
 
@@ -260,6 +260,8 @@ Linux：`bash v3/run_linux_quick.sh [build_dir]`，或 `docker build -f v3/Docke
 `workload_bench [pool|malloc] [threads] [ops_per_thread]` 在独立进程运行混合尺寸、不同生命周期和有界跨线程释放队列，报告吞吐、采样 P50/P99、请求存活峰值、Linux RSS 及显式回收前后的预留量。比较两个后端时应使用相同参数，多次运行；RSS 与请求存活峰值不能直接相减作为碎片率。
 
 ## 性能数据
+2026-12-03 Windows Release + LTCG 交错基准：8 种尺寸 × 1/2/4/8/16/32/64 线程，每线程 25,000 次操作，pool、new/delete、malloc/free 各运行 3 轮取中位数。79 个计分场景中，内存池 79 WIN、0 TIE、0 LOSE。固定尺寸和突发分配压测不能替代业务工作集、内存回收及 RSS 验证。
+
 
 
 以下表格为 **2026-09-07 历史套件输出**（提交 `2855c59`，未四舍五入），单位毫秒，越小越好。统计和 Debug Guards 关闭。换机器或负载后请自行跑当前版本的 `perf_test`。
@@ -270,7 +272,7 @@ Linux：`bash v3/run_linux_quick.sh [build_dir]`，或 `docker build -f v3/Docke
 
 `unit_test` 通过。`perf_test`：**48 WIN / 0 TIE / 0 LOSE**。结束后 `reservedBytes=108134400`（103.12 MiB），`cachedPageBytes=65929216`（62.88 MiB）。
 
-| 场景 | v3 | new/delete | malloc/free | vs new | vs malloc |
+| 场景 | memory_pool | new/delete | malloc/free | vs new | vs malloc |
 |---|---:|---:|---:|---|---|
 | 32B sized ×100000 | 1.713 | 4.665 | 4.471 | WIN | WIN |
 | 32B unsized ×100000 | 1.517 | 4.440 | 4.762 | WIN | WIN |
@@ -315,7 +317,7 @@ Linux：`bash v3/run_linux_quick.sh [build_dir]`，或 `docker build -f v3/Docke
 
 下表保留旧版的场景示例，不作为当前代码的性能结论。
 
-| 场景 | v3 | new/delete | malloc/free | vs new | vs malloc |
+| 场景 | memory_pool | new/delete | malloc/free | vs new | vs malloc |
 |---|---:|---:|---:|---|---|
 | 32B sized ×100000 | 0.888 | 3.296 | 3.173 | WIN | WIN |
 | 32B unsized ×100000 | 1.043 | 3.130 | 3.036 | WIN | WIN |

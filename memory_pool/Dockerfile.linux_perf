@@ -8,9 +8,9 @@ RUN apt-get update && apt-get install -y \
     make \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /workspace/v3
+WORKDIR /workspace/memory_pool
 
-COPY . /workspace/v3/
+COPY . /workspace/memory_pool/
 
 RUN mkdir -p build && cd build && \
     cmake .. \

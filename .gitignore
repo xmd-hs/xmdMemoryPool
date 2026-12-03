@@ -42,8 +42,8 @@ perf_out.txt
 **/perf_out.txt
 
 # Ad-hoc local scratch sources
-v3/quick_*.cpp
-v3/hang_repro.cpp
+memory_pool/quick_*.cpp
+memory_pool/hang_repro.cpp
 
 # CMake / IDE
 CMakeCache.txt

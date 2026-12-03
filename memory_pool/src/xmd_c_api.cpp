@@ -1,4 +1,4 @@
-// C ABI 实现（v3）
+// C ABI 实现（memory_pool）
 //
 // 薄包装，把 C 接口委托给 MemoryPool 门面。
 
