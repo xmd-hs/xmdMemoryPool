@@ -199,7 +199,6 @@ size_t ThreadCache::getBatchNum(size_t size) const
             n = std::max(n, size_t(8));
         if (size >= 64 * 1024 && CentralCache::getInstance().activeThreadCount() > 1)
             n = std::max(n, size_t(16));
-            n = std::max(n, size_t(8));
     }
     return std::max(size_t(1), n);
 }

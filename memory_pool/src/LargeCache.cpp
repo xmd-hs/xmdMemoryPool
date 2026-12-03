@@ -134,7 +134,6 @@ private:
                 if (cache->hits_.load(std::memory_order_relaxed) == 0 &&
                     cache->misses_.load(std::memory_order_relaxed) == 0 &&
                     cache->remoteFrees_.load(std::memory_order_relaxed) == 0) continue;
-                const size_t bytes = cache->bytes_;
                 cache->flush();
                 cache->lastSweptUse_ = cache->lastUse_;
                 sweepPages = true;
