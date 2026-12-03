@@ -249,7 +249,7 @@ cmake --build memory_pool/build-release --config Release --target run_unit_tests
 cmake --build memory_pool/build-release --config Release --target perf
 ```
 
-Linux：`bash memory_pool/run_linux_quick.sh [build_dir]`，或 `docker build -f memory_pool/Dockerfile.linux_perf -t xmd-mp memory_pool`。WSL 下可将 `build_dir` 指向 Linux 文件系统以避免跨文件系统构建开销。
+Linux builds use CMake and CTest: `cmake -S memory_pool -B build-release -DCMAKE_BUILD_TYPE=Release`, `cmake --build build-release --parallel`, then `ctest --test-dir build-release --output-on-failure`. Under WSL, keep the build directory on the Linux filesystem.
 
 ## 测试
 

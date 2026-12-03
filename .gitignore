@@ -65,3 +65,10 @@ Thumbs.db
 # Local project notes
 *优化历程*.md
 *面试笔记*.md
+
+# Local-only platform test helpers and captured runs
+memory_pool/Dockerfile.linux_perf
+memory_pool/run_linux_perf.sh
+memory_pool/run_linux_quick.sh
+memory_pool/run_linux_unit.sh
+memory_pool/win_perf_rerun.txt
